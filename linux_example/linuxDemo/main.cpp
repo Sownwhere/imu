@@ -2,6 +2,7 @@
 #include <termios.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <math.h>
 #include "Communication/Inc/app.h"
 #include "Communication/Inc/decode_usart.h"
 
@@ -9,31 +10,40 @@
 int main(int argc, char *argv[])
 {
     int ret;
-    Axis_t tAxit[SENSOR_NUMBER];
-    ret = demo_app_init("/dev/ttyUSB0");
+    Imu_t imu;
+    const char *device = argc > 1 ? argv[1] : "/dev/ttyUSB0";
+    ret = demo_app_init(device);
     if(ret)
     {
         exit(EXIT_FAILURE);
     }
-    printf("skin_demo run\n");
+    printf("skin_demo run: %s\n", device);
 
-    //设置传感器的采样频率
-    sensor_freq_sample_set(SAMPLE_FREQ_20HZ);
-    //设置传感器输出的数据类型，默认为力数据
-    sensor_output_set(OUTPUT_TYPE_FORCE);
+    unsigned int lastFrameCount = 0;
     while(1)
     {
-        //实时读取传感器输出的数据
-        axit_get(tAxit);
-        for(int i = 0; i < SENSOR_NUMBER; i++)
+        imu_get(&imu);
+        if(imu.frame_count == lastFrameCount)
         {
-            printf("sensor%d:\tx:%d\ty:%d\tz:%d\r\n", i, tAxit[i].x, tAxit[i].y, tAxit[i].z);
+            continue;
         }
-        printf("\n");
+        lastFrameCount = imu.frame_count;
+        float accMs2[3] = {
+            imu.acc_g[0] * 9.80665f,
+            imu.acc_g[1] * 9.80665f,
+            imu.acc_g[2] * 9.80665f,
+        };
+        float accNorm = sqrtf(accMs2[0] * accMs2[0] + accMs2[1] * accMs2[1] + accMs2[2] * accMs2[2]);
+        printf("frame:%u\tacc[g]:(%.4f, %.4f, %.4f)\tacc[m/s2]:(%.3f, %.3f, %.3f)|%.3f\tgyro[dps]:(%.2f, %.2f, %.2f)\tmag[G]:(%.4f, %.4f, %.4f)\terr:mpu=%u,mmc=%u\r\n",
+               imu.frame_count,
+               imu.acc_g[0], imu.acc_g[1], imu.acc_g[2],
+               accMs2[0], accMs2[1], accMs2[2], accNorm,
+               imu.gyro_dps[0], imu.gyro_dps[1], imu.gyro_dps[2],
+               imu.mag_g[0], imu.mag_g[1], imu.mag_g[2],
+               imu.mpu_error, imu.mmc_error);
     }
     
     /* 退出 */
     demo_app_exit();
     exit(EXIT_SUCCESS);
 }
-

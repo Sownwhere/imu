@@ -1,0 +1,3 @@
+/home/lawrance/sk/exo/Utactile_UT001/linux_example/linuxDemo/CMakeFiles/skin_demo.dir
+/home/lawrance/sk/exo/Utactile_UT001/linux_example/linuxDemo/CMakeFiles/edit_cache.dir
+/home/lawrance/sk/exo/Utactile_UT001/linux_example/linuxDemo/CMakeFiles/rebuild_cache.dir

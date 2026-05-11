@@ -29,14 +29,14 @@ int main(int argc, char* argv[])
     while(1)
     {
         res = axit_get(tAxit);
-        if(res != 0)                //获取到数据
-        {
-            for(int i = 0; i < res; i++)
-            {
-                std::cout<<"sensor"<<i<<":"<<tAxit[i].x<<"\t"<<tAxit[i].y<<"\t"<<tAxit[i].z<<std::endl;
-            }
-            std::cout<<std::endl;
-        }
+        // if(res != 0)                //获取到数据
+        // {
+        //     for(int i = 0; i < res; i++)
+        //     {
+        //         std::cout<<"sensor"<<i<<":"<<tAxit[i].x<<"\t"<<tAxit[i].y<<"\t"<<tAxit[i].z<<std::endl;
+        //     }
+        //     std::cout<<std::endl;
+        // }
     }
 
     uart_exit();

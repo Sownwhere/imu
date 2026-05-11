@@ -27,6 +27,7 @@
 
 static unsigned char gs_tSendBuf[100];
 Axis_t tAxit[SENSOR_NUMBER];
+Imu_t tImu;
 
 sem_t g_SensorSem;
 pthread_t tSensorThread;
@@ -41,6 +42,111 @@ typedef struct uart_hardware_cfg {
 
 static struct termios old_cfg;      //用于保存终端的配置参数
 static int fd;                      //串口终端对应的文件描述符
+
+static short signed_u16_be(const unsigned char *data)
+{
+    unsigned short value = ((unsigned short)data[0] << 8) | data[1];
+    return (short)value;
+}
+
+static void imu_decode_frame(const unsigned char *frame, unsigned short len)
+{
+    if(len < 30)
+    {
+        return;
+    }
+
+    const unsigned char dataOffset = 4;
+    tImu.device_id = frame[2];
+    tImu.command = frame[3];
+    tImu.acc_raw[0] = signed_u16_be(&frame[dataOffset]);
+    tImu.acc_raw[1] = signed_u16_be(&frame[dataOffset + 2]);
+    tImu.acc_raw[2] = signed_u16_be(&frame[dataOffset + 4]);
+    tImu.gyro_raw[0] = signed_u16_be(&frame[dataOffset + 6]);
+    tImu.gyro_raw[1] = signed_u16_be(&frame[dataOffset + 8]);
+    tImu.gyro_raw[2] = signed_u16_be(&frame[dataOffset + 10]);
+    tImu.mag_raw[0] = signed_u16_be(&frame[dataOffset + 12]);
+    tImu.mag_raw[1] = signed_u16_be(&frame[dataOffset + 14]);
+    tImu.mag_raw[2] = signed_u16_be(&frame[dataOffset + 16]);
+
+    for(int i = 0; i < 3; i++)
+    {
+        tImu.acc_g[i] = tImu.acc_raw[i] * 16.0f / 32767.0f;
+        tImu.gyro_dps[i] = tImu.gyro_raw[i] * 2000.0f / 32767.0f;
+        tImu.mag_g[i] = tImu.mag_raw[i] * 8.0f / 32767.0f;
+    }
+
+    unsigned char status = frame[dataOffset + 24];
+    tImu.mpu_error = status >> 4;
+    tImu.mmc_error = status & 0x0F;
+    tImu.frame_count++;
+    sem_post(&g_SensorSem);
+}
+
+static void imu_rx_data_decode(const unsigned char *data, unsigned short len)
+{
+    static unsigned char buffer[512];
+    static unsigned short bufferLen = 0;
+
+    if(len > sizeof(buffer) - bufferLen)
+    {
+        bufferLen = 0;
+    }
+
+    memcpy(&buffer[bufferLen], data, len);
+    bufferLen += len;
+
+    while(bufferLen >= 3)
+    {
+        unsigned short headerPos = 0;
+        while(headerPos < bufferLen && buffer[headerPos] != 0xA5)
+        {
+            headerPos++;
+        }
+
+        if(headerPos > 0)
+        {
+            memmove(buffer, &buffer[headerPos], bufferLen - headerPos);
+            bufferLen -= headerPos;
+        }
+
+        if(bufferLen < 3)
+        {
+            return;
+        }
+
+        unsigned short frameLen = buffer[1] + 2;
+        if(frameLen > sizeof(buffer))
+        {
+            memmove(buffer, &buffer[1], bufferLen - 1);
+            bufferLen--;
+            continue;
+        }
+
+        if(bufferLen < frameLen)
+        {
+            return;
+        }
+
+        unsigned char checksum = 0;
+        for(unsigned short i = 0; i < frameLen - 1; i++)
+        {
+            checksum += buffer[i];
+        }
+
+        if(checksum == buffer[frameLen - 1])
+        {
+            imu_decode_frame(buffer, frameLen);
+            memmove(buffer, &buffer[frameLen], bufferLen - frameLen);
+            bufferLen -= frameLen;
+        }
+        else
+        {
+            memmove(buffer, &buffer[1], bufferLen - 1);
+            bufferLen--;
+        }
+    }
+}
 
 /******************************************************************************
  * @brief 	串口初始化操作
@@ -99,6 +205,8 @@ static int uart_cfg(const uart_cfg_t *cfg) {
         case 230400: speed = B230400;
             break;
         case 460800: speed = B460800;
+            break;
+        case 921600: speed = B921600;
             break;
         case 500000: speed = B500000;
             break;
@@ -350,6 +458,13 @@ int axit_get(Axis_t *axit)
 	return SENSOR_NUMBER;
 }
 
+int imu_get(Imu_t *imu)
+{
+    sem_wait(&g_SensorSem);
+    memcpy(imu, &tImu, sizeof(Imu_t));
+    return 0;
+}
+
 /******************************************************************************
  * @brief 	数据采样频率设置
  * @param	freqIndex: 采样频率索引，0~4分别对应10、20、50、100、200Hz采样频率
@@ -392,9 +507,12 @@ void* sensor_notify_callback(void* arg)
     while(1)
     {
         ret = read(fd, buf, 255);     //一次最多读 8 个字节数据
+        if(ret > 0)
+        {
+            imu_rx_data_decode(buf, ret);
+        }
         // gettimeofday(&tv, NULL);
         // printf("%lu:rec %d\n",tv.tv_sec * 1000 + tv.tv_usec / 1000, ret);
-        usart_rx_data_decode(buf, ret);
     }
     return NULL;
 }
@@ -410,7 +528,7 @@ int demo_app_init(const char *dev)
 	uart_cfg_t cfg = {0};
     const char *device = dev;
 
-	cfg.baudrate = 115200;
+	cfg.baudrate = 460800;
     cfg.dbit = 8;
     cfg.parity = 'N';
     cfg.sbit = 1;
@@ -445,4 +563,3 @@ int demo_app_init(const char *dev)
 
 	return 0;
 }
-

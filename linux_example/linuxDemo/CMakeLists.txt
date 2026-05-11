@@ -1,4 +1,4 @@
-cmake_minimum_required (VERSION 2.8)
+cmake_minimum_required (VERSION 3.5)
  
 project (skin_demo)
 
@@ -11,4 +11,3 @@ aux_source_directory (${CMAKE_SOURCE_DIR}/Communication/Src SRC_LIST)
 add_executable(skin_demo ${SRC_LIST} main.cpp)
 
 target_link_libraries(skin_demo PUBLIC Threads::Threads)
-
