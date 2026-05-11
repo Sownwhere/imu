@@ -9,7 +9,7 @@ import termios
 import time
 
 import numpy as np
-from ahrs.common.orientation import am2q, q2euler
+from ahrs.common.orientation import am2q, q2rpy
 from ahrs.filters import EKF
 
 
@@ -60,7 +60,7 @@ def signed_u16_be(frame, offset):
     return value - 0x10000 if value >= 0x8000 else value
 
 
-def parse_frame(frame):
+def parse_frame(frame, gyro_scale):
     if len(frame) < 30 or frame[0] != HEADER:
         return None
     if (sum(frame[:-1]) & 0xFF) != frame[-1]:
@@ -71,7 +71,7 @@ def parse_frame(frame):
     mag_raw = np.array([signed_u16_be(frame, DATA_OFFSET + 12 + i * 2) for i in range(3)], dtype=float)
 
     acc_ms2 = acc_raw * 16.0 / 32767.0 * G0
-    gyr_rads = np.deg2rad(gyr_raw * 2000.0 / 32767.0)
+    gyr_rads = np.deg2rad(gyr_raw * gyro_scale / 32767.0)
     mag = mag_raw * 8.0 / 32767.0
     return acc_ms2, gyr_rads, mag
 
@@ -110,6 +110,7 @@ def main():
     parser.add_argument("--freq", type=float, default=1000.0, help="Nominal IMU report frequency in Hz.")
     parser.add_argument("--print-rate", type=float, default=20.0, help="Terminal print rate in Hz.")
     parser.add_argument("--frame", choices=["NED", "ENU"], default="NED", help="AHRS navigation frame.")
+    parser.add_argument("--gyro-scale", type=float, default=2000.0, help="Gyroscope full scale in deg/s.")
     parser.add_argument("--settle", type=int, default=500, help="Samples to use for EKF settling before printing.")
     parser.add_argument("--calib-samples", type=int, default=400, help="Stationary samples used to estimate gyro bias at startup.")
     parser.add_argument("--wall-dt", action="store_true", help="Use wall-clock time instead of nominal IMU period.")
@@ -150,7 +151,7 @@ def main():
             buffer.extend(data)
 
             for frame in frames_from_buffer(buffer):
-                sample = parse_frame(frame)
+                sample = parse_frame(frame, args.gyro_scale)
                 if sample is None:
                     bad_count += 1
                     continue
@@ -199,7 +200,7 @@ def main():
                 if now - last_print_time < 1.0 / args.print_rate:
                     continue
 
-                roll, pitch, yaw = np.rad2deg(q2euler(q))
+                roll, pitch, yaw = q2rpy(q, in_deg=True)
                 roll = wrap_angle_deg(float(roll))
                 pitch = wrap_angle_deg(float(pitch))
                 yaw = wrap_angle_deg(float(yaw))

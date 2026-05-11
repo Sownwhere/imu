@@ -11,7 +11,7 @@ import time
 import matplotlib.animation as animation
 import matplotlib.pyplot as plt
 import numpy as np
-from ahrs.common.orientation import am2q, q2euler
+from ahrs.common.orientation import am2q, q2rpy
 from ahrs.filters import EKF
 
 
@@ -62,7 +62,7 @@ def signed_u16_be(frame, offset):
     return value - 0x10000 if value >= 0x8000 else value
 
 
-def parse_frame(frame):
+def parse_frame(frame, gyro_scale):
     if len(frame) < 30 or frame[0] != HEADER:
         return None
     if (sum(frame[:-1]) & 0xFF) != frame[-1]:
@@ -73,7 +73,7 @@ def parse_frame(frame):
     mag_raw = np.array([signed_u16_be(frame, DATA_OFFSET + 12 + i * 2) for i in range(3)], dtype=float)
 
     acc_ms2 = acc_raw * 16.0 / 32767.0 * G0
-    gyr_rads = np.deg2rad(gyr_raw * 2000.0 / 32767.0)
+    gyr_rads = np.deg2rad(gyr_raw * gyro_scale / 32767.0)
     mag = mag_raw * 8.0 / 32767.0
     return acc_ms2, gyr_rads, mag
 
@@ -109,14 +109,23 @@ def main():
     parser = argparse.ArgumentParser(description="Realtime EKF RPY plot for A5 9-axis IMU frames.")
     parser.add_argument("device", nargs="?", default="/dev/ttyACM0")
     parser.add_argument("-b", "--baud", type=int, default=460800, choices=sorted(BAUDS))
-    parser.add_argument("--freq", type=float, default=1000.0, help="Nominal IMU report frequency used by EKF.")
+    parser.add_argument("--freq", type=float, default=200.0, help="Nominal processing frequency used by EKF.")
     parser.add_argument("--seconds", type=float, default=10.0, help="Visible time window.")
     parser.add_argument("--frame", choices=["NED", "ENU"], default="NED")
+    parser.add_argument("--gyro-scale", type=float, default=2000.0, help="Gyroscope full scale in deg/s.")
     parser.add_argument("--settle", type=int, default=2000, help="Post-calibration EKF warm-up samples hidden from the plot.")
     parser.add_argument("--calib-samples", type=int, default=400, help="Stationary samples used to estimate gyro bias at startup.")
     parser.add_argument("--max-read", type=int, default=300)
-    parser.add_argument("--fixed-dt", action="store_true", help="Use nominal 1/freq dt instead of measured processing dt.")
+    parser.add_argument(
+        "--dt-mode",
+        choices=["processed", "nominal", "wall"],
+        default="nominal",
+        help="EKF dt source: processed fps, nominal 1/freq, or wall-clock processing interval.",
+    )
+    parser.add_argument("--fixed-dt", action="store_true", help="Compatibility alias for --dt-mode nominal.")
     args = parser.parse_args()
+    if args.fixed_dt:
+        args.dt_mode = "nominal"
 
     fd = os.open(args.device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     configure_serial(fd, args.baud)
@@ -175,7 +184,7 @@ def main():
             buffer.extend(data)
 
             for frame in frames_from_buffer(buffer):
-                sample = parse_frame(frame)
+                sample = parse_frame(frame, args.gyro_scale)
                 if sample is None:
                     bad_count += 1
                     continue
@@ -208,7 +217,9 @@ def main():
                     continue
 
                 dt = 1.0 / args.freq
-                if not args.fixed_dt:
+                if args.dt_mode == "processed" and fps_value > 1.0:
+                    dt = 1.0 / fps_value
+                elif args.dt_mode == "wall":
                     dt = now - last_sample_time if last_sample_time is not None else dt
                     if dt <= 0.0 or dt > 0.1:
                         dt = 1.0 / max(fps_value, 1.0) if fps_value > 1.0 else 1.0 / args.freq
@@ -235,7 +246,7 @@ def main():
                     start = now
                     plot_started = True
 
-                roll, pitch, yaw = np.rad2deg(q2euler(q))
+                roll, pitch, yaw = q2rpy(q, in_deg=True)
                 series["t"].append(now - start)
                 series["roll"].append(wrap_angle_deg(float(roll)))
                 series["pitch"].append(wrap_angle_deg(float(pitch)))
@@ -246,7 +257,7 @@ def main():
 
         if not series["t"]:
             title.set_text(
-                f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
+                f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
             )
             return list(lines.values()) + [title]
 
@@ -261,7 +272,7 @@ def main():
             ax.relim()
             ax.autoscale_view(scalex=False, scaley=True)
         title.set_text(
-            f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
+            f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
         )
         return list(lines.values()) + [title]
 
