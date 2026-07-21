@@ -11,7 +11,7 @@ import time
 import matplotlib.animation as animation
 import matplotlib.pyplot as plt
 import numpy as np
-from ahrs.common.orientation import am2q, q2rpy
+from ahrs.common.orientation import acc2q, am2q, q2rpy
 from ahrs.filters import EKF
 
 
@@ -105,6 +105,30 @@ def wrap_angle_deg(angle):
     return (angle + 180.0) % 360.0 - 180.0
 
 
+def valid_vector(vector, minimum_norm=1e-9):
+    """检查向量是否有效（数值有限且范数大于阈值）"""
+    return np.all(np.isfinite(vector)) and np.linalg.norm(vector) > minimum_norm
+
+
+def init_quaternion(acc, mag, frame, force_mag):
+    """根据磁力计是否可用，选择 am2q 或 acc2q 初始化四元数"""
+    if force_mag and valid_vector(mag):
+        try:
+            q = am2q(acc, mag, frame=frame)
+            if np.all(np.isfinite(q)) and np.linalg.norm(q) > 1e-12:
+                return q / np.linalg.norm(q), True
+        except Exception:
+            pass
+    # 磁力计不可用，仅用加速度计
+    try:
+        q = acc2q(acc)
+        if np.all(np.isfinite(q)) and np.linalg.norm(q) > 1e-12:
+            return q / np.linalg.norm(q), False
+    except Exception:
+        pass
+    return None, False
+
+
 def main():
     parser = argparse.ArgumentParser(description="Realtime EKF RPY plot for A5 9-axis IMU frames.")
     parser.add_argument("device", nargs="?", default="/dev/ttyACM0")
@@ -123,15 +147,19 @@ def main():
         help="EKF dt source: processed fps, nominal 1/freq, or wall-clock processing interval.",
     )
     parser.add_argument("--fixed-dt", action="store_true", help="Compatibility alias for --dt-mode nominal.")
+    parser.add_argument("--no-mag", action="store_true", help="Disable magnetometer entirely (ignore mag data).")
     args = parser.parse_args()
     if args.fixed_dt:
         args.dt_mode = "nominal"
+
+    force_mag = not args.no_mag
 
     fd = os.open(args.device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     configure_serial(fd, args.baud)
     set_modem_lines(fd)
 
-    ekf = EKF(frequency=args.freq, frame=args.frame, mag=np.zeros(3))
+    ekf = None
+    use_mag = None
     q = None
     gyro_bias = np.zeros(3)
     calib_acc = []
@@ -172,7 +200,7 @@ def main():
     title = axes[0].set_title("")
 
     def update(_):
-        nonlocal q, sample_count, ekf_count, bad_count, fps_count, fps_value, ekf_hz_value, fps_t0, last_sample_time, gyro_bias, calibrated, start, plot_started
+        nonlocal ekf, use_mag, q, sample_count, ekf_count, bad_count, fps_count, fps_value, ekf_hz_value, fps_t0, last_sample_time, gyro_bias, calibrated, start, plot_started
         frames_read = 0
         while frames_read < args.max_read:
             readable, _, _ = select.select([fd], [], [], 0)
@@ -203,7 +231,32 @@ def main():
                         gyro_bias = np.mean(calib_gyr, axis=0)
                         acc0 = np.mean(calib_acc, axis=0)
                         mag0 = np.mean(calib_mag, axis=0)
-                        q = am2q(acc0, mag0, frame=args.frame)
+
+                        # 判断磁力计是否可用
+                        use_mag = valid_vector(mag0) and force_mag
+
+                        # 初始化四元数
+                        q, _ = init_quaternion(acc0, mag0, args.frame, use_mag)
+                        if q is None:
+                            calibrated = False
+                            calib_acc.clear()
+                            calib_gyr.clear()
+                            calib_mag.clear()
+                            continue
+
+                        # 根据磁力计可用性创建 EKF
+                        ekf_kwargs = dict(frequency=args.freq, frame=args.frame)
+                        if use_mag:
+                            ekf_kwargs["mag"] = np.zeros(3)
+                        else:
+                            ekf_kwargs["mag"] = None
+                        ekf = EKF(**ekf_kwargs)
+                        if use_mag:
+                            from ahrs.common.quaternion import Quaternion
+                            body_to_nav = Quaternion(q).to_DCM()
+                            ekf.m_ref = body_to_nav @ (mag0 / np.linalg.norm(mag0))
+                            ekf.m_ref /= np.linalg.norm(ekf.m_ref)
+
                         last_sample_time = now
                         calibrated = True
                     if frames_read >= args.max_read:
@@ -212,7 +265,7 @@ def main():
 
                 gyr = gyr - gyro_bias
                 if q is None:
-                    q = am2q(acc, mag, frame=args.frame)
+                    q, _ = init_quaternion(acc, mag, args.frame, use_mag)
                     last_sample_time = now
                     continue
 
@@ -225,7 +278,9 @@ def main():
                         dt = 1.0 / max(fps_value, 1.0) if fps_value > 1.0 else 1.0 / args.freq
                 last_sample_time = now
 
-                q = ekf.update(q, gyr=gyr, acc=acc, mag=mag, dt=dt)
+                # EKF 更新：磁力计不可用时传 None，仅用加速度计修正
+                ekf_mag = mag if (use_mag and valid_vector(mag)) else None
+                q = ekf.update(q, gyr=gyr, acc=acc, mag=ekf_mag, dt=dt)
                 sample_count += 1
                 ekf_count += 1
                 fps_count += 1
@@ -255,9 +310,11 @@ def main():
                 if frames_read >= args.max_read:
                     break
 
+        mag_status = "mag=ON" if use_mag else "mag=OFF"
         if not series["t"]:
+            state = "calibrating gyro..." if not calibrated else "warming up..."
             title.set_text(
-                f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
+                f"EKF RPY | {state} | {mag_status} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
             )
             return list(lines.values()) + [title]
 
@@ -272,7 +329,7 @@ def main():
             ax.relim()
             ax.autoscale_view(scalex=False, scaley=True)
         title.set_text(
-            f"EKF RPY | {'calibrating gyro...' if not calibrated else ('warming up...' if not plot_started else 'calibrated')} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
+            f"EKF RPY | calibrated | {mag_status} | dt={args.dt_mode} | nominal {args.freq:.0f} Hz | processed {fps_value:.1f} fps | EKF dt~{ekf_hz_value:.1f} Hz | samples {sample_count} | bad {bad_count}"
         )
         return list(lines.values()) + [title]
 

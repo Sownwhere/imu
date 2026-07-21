@@ -119,7 +119,7 @@ def main():
     set_modem_lines(fd)
 
     max_points = max(int(args.seconds * 1200), 1000)
-    keys = ["t", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z", "mag_x", "mag_y", "mag_z"]
+    keys = ["t", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z", "mag_x", "mag_y", "mag_z", "acc_norm"]
     series = {key: collections.deque(maxlen=max_points) for key in keys}
     buffer = bytearray()
     start = time.monotonic()
